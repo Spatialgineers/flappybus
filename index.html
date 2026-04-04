@@ -3,6 +3,312 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>Flappy Bus - SGX Master Sandbox</title>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #87CEEB; touch-action: none; font-family: 'Courier New', Courier, monospace; }
+        
+        #ui { position: absolute; top: 20px; left: 20px; color: white; font-size: 24px; font-weight: bold; text-shadow: 2px 2px 0 #000; pointer-events: none; z-index: 10; }
+        #title { color: #FDCC0D; font-size: 32px; letter-spacing: 2px; text-transform: uppercase; margin-bottom: 5px; }
+        
+        #gameover { display: none; position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); background: rgba(0,0,0,0.85); border: 3px solid #FDCC0D; padding: 30px; text-align: center; color: white; z-index: 20; border-radius: 10px; box-shadow: 0 0 20px rgba(0,0,0,0.8); }
+        #gameover h1 { margin: 0 0 10px 0; color: #ff3333; font-size: 40px; text-shadow: 2px 2px 0 #000; }
+        #gameover p { font-size: 20px; margin: 15px 0; }
+        #gameover button { margin-top: 15px; padding: 15px 30px; font-size: 22px; font-family: 'Courier New', Courier, monospace; font-weight: bold; background: #FDCC0D; color: black; border: none; cursor: pointer; transition: transform 0.1s; }
+        #gameover button:active { transform: scale(0.95); }
+        
+        #flash { position: absolute; top: 0; left: 0; width: 100vw; height: 100vh; background: red; opacity: 0; pointer-events: none; z-index: 15; transition: opacity 0.1s ease-out; }
+        #loading { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); color: white; font-size: 30px; font-weight: bold; text-shadow: 2px 2px 0 #000; z-index: 10; }
+        
+        #exportModal { display: none; position: absolute; top: 0; left: 0; width: 100vw; height: 100vh; background: rgba(0,0,0,0.95); z-index: 9999; flex-direction: column; align-items: center; justify-content: center; }
+        #exportModal h2 { color: #FDCC0D; margin-bottom: 10px; }
+        #exportCode { width: 80%; height: 60%; background: #111; color: #0f0; border: 1px solid #333; padding: 15px; font-family: monospace; font-size: 12px; white-space: pre; overflow: auto; }
+        #exportModal button { margin-top: 20px; padding: 10px 20px; font-size: 18px; font-weight: bold; background: #FDCC0D; border: none; cursor: pointer; }
+    </style>
+</head>
+<body>
+    <div id="flash"></div>
+    <div id="ui">
+        <div id="title">FLAPPY BUS</div>
+        Puntuación: <span id="score">0</span><br>
+        <span style="font-size: 14px;">Tap / Click para volar</span>
+    </div>
+    
+    <div id="gameover">
+        <h1>¡TE COLGASTE!</h1>
+        <p>Obstáculos superados: <span id="final-score">0</span></p>
+        <button onclick="resetGame()">VOLVER A VOLAR</button>
+    </div>
+
+    <div id="loading">Inyectando Guagua 3D...</div>
+
+    <div id="exportModal">
+        <h2>TU CÓDIGO DE PRODUCCIÓN (Limpio)</h2>
+        <p style="color:white; font-size:14px;">Copia todo este texto y pégalo en tu Wix/HTML Embed. Ya tiene tus valores exactos.</p>
+        <textarea id="exportCode" readonly></textarea>
+        <div>
+            <button onclick="copiarCodigo()">Copiar al Portapapeles</button>
+            <button onclick="cerrarExport()" style="background:#ff3333; color:white; margin-left:10px;">Cerrar</button>
+        </div>
+    </div>
+    
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/GLTFLoader.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/dat-gui/0.7.9/dat.gui.min.js"></script>
+    
+    <script>
+        // --- 1. DICCIONARIO DE VARIABLES MAESTRAS ---
+        const GameConfig = {
+            escalaModelo: 0.3, rotacionYGrados: 90, gravedad: -0.008, fuerzaSalto: 0.18, 
+            velocidadEntorno: 0.12, aperturaObstaculo: 8.0, frecuenciaAparicion: 140, 
+            texturaURL: "", 
+            
+            // NUEVO: SISTEMA TIMEWARP
+            timewarpActivo: true,
+            timewarpIntervalo: 10, // en segundos
+            timewarpIncremento: 0.02, // cuánto sube la velocidad
+            
+            exportarJuego: function() { generarHTMLProduccion(); }
+        };
+
+        // Variable operativa de velocidad dinámica
+        let currentSpeed = GameConfig.velocidadEntorno;
+
+        // --- 2. PIPELINE DE TEXTURAS DINÁMICAS ---
+        const loaderTexture = new THREE.TextureLoader();
+        loaderTexture.setCrossOrigin('anonymous'); 
+        let obstacleMaterials = [new THREE.MeshLambertMaterial({ color: 0xffffff, transparent: true, opacity: 0.8 })];
+
+        function aplicarTexturaDinamica() {
+            const url = GameConfig.texturaURL.trim();
+            if (url === "") {
+                obstacleMaterials = [new THREE.MeshLambertMaterial({ color: 0xffffff, transparent: true, opacity: 0.8 })];
+                actualizarTubosExistentes();
+            } else {
+                loaderTexture.load(url, function(texture) {
+                    obstacleMaterials = [new THREE.MeshLambertMaterial({ map: texture })];
+                    actualizarTubosExistentes();
+                }, undefined, function(err) {
+                    console.error("Error cargando textura.", err);
+                    alert("Error cargando la textura. Asegúrate de que el URL sea directo y no esté bloqueado.");
+                });
+            }
+        }
+
+        function actualizarTubosExistentes() {
+            obstacles.forEach(obs => {
+                obs.top.material = obstacleMaterials[0];
+                obs.bottom.material = obstacleMaterials[0];
+            });
+        }
+
+        // --- 3. MOTOR DE AUDIO NATIVO ---
+        const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        
+        function playConga() {
+            if (audioCtx.state === 'suspended') audioCtx.resume();
+            const osc = audioCtx.createOscillator();
+            const gain = audioCtx.createGain();
+            osc.connect(gain); gain.connect(audioCtx.destination);
+            const baseFreq = 120 + (Math.random() * 60); 
+            const baseGain = 0.6 + (Math.random() * 0.4); 
+            osc.frequency.setValueAtTime(baseFreq, audioCtx.currentTime);
+            osc.frequency.exponentialRampToValueAtTime(30, audioCtx.currentTime + 0.15);
+            gain.gain.setValueAtTime(baseGain, audioCtx.currentTime);
+            gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.15);
+            osc.start(); osc.stop(audioCtx.currentTime + 0.15);
+        }
+
+        function playClap() {
+            if (audioCtx.state === 'suspended') audioCtx.resume();
+            const bufferSize = audioCtx.sampleRate * 0.1; 
+            const buffer = audioCtx.createBuffer(1, bufferSize, audioCtx.sampleRate);
+            const data = buffer.getChannelData(0);
+            for (let i = 0; i < bufferSize; i++) data[i] = Math.random() * 2 - 1; 
+            const noise = audioCtx.createBufferSource(); noise.buffer = buffer;
+            const filter = audioCtx.createBiquadFilter(); filter.type = 'highpass'; filter.frequency.value = 1500;
+            const gain = audioCtx.createGain(); gain.gain.setValueAtTime(1, audioCtx.currentTime); gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.1);
+            noise.connect(filter); filter.connect(gain); gain.connect(audioCtx.destination); noise.start();
+        }
+
+        function playCrash() {
+            if (audioCtx.state === 'suspended') audioCtx.resume();
+            const bufferSize = audioCtx.sampleRate * 0.25; 
+            const buffer = audioCtx.createBuffer(1, bufferSize, audioCtx.sampleRate);
+            const data = buffer.getChannelData(0);
+            for (let i = 0; i < bufferSize; i++) data[i] = Math.random() * 2 - 1; 
+            const noise = audioCtx.createBufferSource(); noise.buffer = buffer;
+            const filter = audioCtx.createBiquadFilter(); filter.type = 'lowpass'; filter.frequency.value = 800;
+            const gain = audioCtx.createGain(); gain.gain.setValueAtTime(1, audioCtx.currentTime); gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.25);
+            noise.connect(filter); filter.connect(gain); gain.connect(audioCtx.destination); noise.start();
+        }
+
+        // --- 4. INTERFAZ DE DESARROLLADOR ---
+        const gui = new dat.GUI({ width: 300 });
+        
+        const folderEstetica = gui.addFolder('1. Estética (Texturas y Modelo)');
+        folderEstetica.add(GameConfig, 'texturaURL').name('URL Textura Edificios').onFinishChange(aplicarTexturaDinamica);
+        folderEstetica.add(GameConfig, 'escalaModelo', 0.05, 1.0).name('Escala Guagua').onChange(v => { if(guagua) guagua.scale.set(v,v,v); });
+        folderEstetica.add(GameConfig, 'rotacionYGrados', -180, 180).name('Rotación Y (º)').onChange(v => { if(guagua) guagua.rotation.y = v * (Math.PI / 180); });
+        folderEstetica.open(); 
+
+        const folderFisicas = gui.addFolder('2. Físicas (Game Feel)');
+        folderFisicas.add(GameConfig, 'gravedad', -0.03, -0.001).name('Gravedad');
+        folderFisicas.add(GameConfig, 'fuerzaSalto', 0.05, 0.4).name('Fuerza Tap');
+        
+        const folderNivel = gui.addFolder('3. Dificultad del Entorno');
+        folderNivel.add(GameConfig, 'velocidadEntorno', 0.05, 0.3).name('Velocidad Base').onChange(v => { if(!gameStarted) currentSpeed = v; });
+        folderNivel.add(GameConfig, 'aperturaObstaculo', 4.0, 15.0).name('Hueco (Apertura)');
+        folderNivel.add(GameConfig, 'frecuenciaAparicion', 60, 300).step(10).name('Frecuencia (Frames)');
+
+        const folderTimewarp = gui.addFolder('4. Timewarp (Aceleración)');
+        folderTimewarp.add(GameConfig, 'timewarpActivo').name('Activar Timewarp');
+        folderTimewarp.add(GameConfig, 'timewarpIntervalo', 1, 30).step(1).name('Intervalo (Segundos)');
+        folderTimewarp.add(GameConfig, 'timewarpIncremento', 0.005, 0.1).name('Incremento Vel.');
+        folderTimewarp.open();
+        
+        gui.add(GameConfig, 'exportarJuego').name('💾 GENERAR CÓDIGO FINAL');
+
+        // --- 5. ARQUITECTURA CORE DE THREE.JS ---
+        const scene = new THREE.Scene();
+        scene.fog = new THREE.Fog(0x87CEEB, 10, 50);
+
+        const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 1000);
+        camera.position.set(0, 0, 15);
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        document.body.appendChild(renderer.domElement);
+
+        const ambientLight = new THREE.AmbientLight(0xffffff, 0.7);
+        scene.add(ambientLight);
+        const dirLight = new THREE.DirectionalLight(0xffffff, 1);
+        dirLight.position.set(5, 10, 7);
+        scene.add(dirLight);
+
+        let velocityY = 0, isDead = false, score = 0, gameStarted = false, shakeFrames = 0, guagua, frames = 0;
+        const obstacles = [];
+        const obstacleGeo = new THREE.BoxGeometry(2, 20, 2); 
+
+        // --- 6. CARGA DE ASSET ---
+        const loader = new THREE.GLTFLoader();
+        loader.load('https://static.wixstatic.com/3d/fe81a7_78ffdcd863d043c99838e659ee39073c.glb', function (gltf) {
+            guagua = gltf.scene;
+            guagua.scale.set(GameConfig.escalaModelo, GameConfig.escalaModelo, GameConfig.escalaModelo);
+            guagua.rotation.y = GameConfig.rotacionYGrados * (Math.PI / 180);
+            guagua.position.x = -5;
+            scene.add(guagua);
+            document.getElementById('loading').style.display = 'none';
+            resetGame();
+            gameStarted = true;
+            animate();
+        });
+
+        // --- 7. LÓGICA DE JUEGO ---
+        function spawnObstacle() {
+            const gapSize = GameConfig.aperturaObstaculo;
+            const yPos = (Math.random() * 8) - 4;
+            const activeMat = obstacleMaterials[0];
+
+            const topObstacle = new THREE.Mesh(obstacleGeo, activeMat);
+            topObstacle.position.set(15, yPos + 10 + (gapSize/2), 0);
+            scene.add(topObstacle);
+
+            const bottomObstacle = new THREE.Mesh(obstacleGeo, activeMat);
+            bottomObstacle.position.set(15, yPos - 10 - (gapSize/2), 0);
+            scene.add(bottomObstacle);
+
+            obstacles.push({ top: topObstacle, bottom: bottomObstacle, passed: false });
+        }
+
+        function fly(e) {
+            if(e && (e.target.tagName === 'INPUT' || e.target.closest('.dg.ac') || e.target.closest('#exportModal') || e.target.closest('#gameover'))) return; 
+            if (!gameStarted || isDead) return; 
+            velocityY = GameConfig.fuerzaSalto;
+            playConga();
+        }
+
+        window.addEventListener('mousedown', fly);
+        window.addEventListener('touchstart', fly);
+        window.addEventListener('keydown', (e) => { if (e.code === 'Space') fly(); });
+
+        function die() {
+            isDead = true; playCrash(); shakeFrames = 15;
+            document.getElementById('flash').style.opacity = '0.6'; setTimeout(() => document.getElementById('flash').style.opacity = '0', 100);
+            document.getElementById('final-score').innerText = score; document.getElementById('gameover').style.display = 'block';
+        }
+
+        window.resetGame = function() {
+            if(guagua) { guagua.position.y = 0; guagua.rotation.z = 0; guagua.rotation.x = 0; }
+            velocityY = 0; isDead = false; score = 0; shakeFrames = 0; frames = 0;
+            currentSpeed = GameConfig.velocidadEntorno; // RESETEA EL TIMEWARP
+            camera.position.set(0, 0, 15);
+            document.getElementById('score').innerText = score; document.getElementById('gameover').style.display = 'none';
+            obstacles.forEach(obs => { scene.remove(obs.top); scene.remove(obs.bottom); });
+            obstacles.length = 0;
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+            if (!guagua) return;
+
+            if (shakeFrames > 0) {
+                camera.position.x = (Math.random() - 0.5) * 0.5; camera.position.y = (Math.random() - 0.5) * 0.5; shakeFrames--;
+            } else if (camera.position.x !== 0) { camera.position.set(0, 0, 15); }
+
+            if (!isDead) {
+                velocityY += GameConfig.gravedad; guagua.position.y += velocityY; guagua.rotation.z = velocityY * 2.5; 
+                if (guagua.position.y > 10 || guagua.position.y < -10) die();
+
+                frames++; 
+                
+                // MOTOR TIMEWARP
+                if (GameConfig.timewarpActivo && frames > 0 && frames % (GameConfig.timewarpIntervalo * 60) === 0) {
+                    currentSpeed += GameConfig.timewarpIncremento;
+                }
+
+                if (frames % GameConfig.frecuenciaAparicion === 0) spawnObstacle();
+
+                const gBox = new THREE.Box3().setFromObject(guagua); gBox.expandByScalar(-0.2); 
+
+                for (let i = obstacles.length - 1; i >= 0; i--) {
+                    const obs = obstacles[i];
+                    obs.top.position.x -= currentSpeed; 
+                    obs.bottom.position.x -= currentSpeed;
+
+                    if (gBox.intersectsBox(new THREE.Box3().setFromObject(obs.top)) || gBox.intersectsBox(new THREE.Box3().setFromObject(obs.bottom))) die();
+
+                    if (!obs.passed && obs.top.position.x < guagua.position.x) {
+                        score++;
+                        document.getElementById('score').innerText = score;
+                        obs.passed = true;
+                        playClap(); 
+                    }
+                    if (obs.top.position.x < -15) { scene.remove(obs.top); scene.remove(obs.bottom); obstacles.splice(i, 1); }
+                }
+            } else { guagua.position.y -= 0.15; guagua.rotation.z -= 0.05; guagua.rotation.x -= 0.05; }
+            renderer.render(scene, camera);
+        }
+        window.addEventListener('resize', () => { camera.aspect = window.innerWidth / window.innerHeight; camera.updateProjectionMatrix(); renderer.setSize(window.innerWidth, window.innerHeight); });
+
+        // --- 8. SISTEMA DE EXPORTACIÓN SEGURO ---
+        function cerrarExport() { document.getElementById('exportModal').style.display = 'none'; }
+        function copiarCodigo() {
+            const area = document.getElementById('exportCode');
+            area.select(); document.execCommand('copy');
+            alert("Código copiado. Pégalo directo en Wix o en un archivo .html.");
+        }
+
+        function generarHTMLProduccion() {
+            let txtString = "[]";
+            if (GameConfig.texturaURL.trim() !== "") {
+                txtString = "['" + GameConfig.texturaURL.trim() + "']";
+            }
+
+            const cleanCode = `<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
     <title>Flappy Bus</title>
     <style>
         body { margin: 0; overflow: hidden; background-color: #87CEEB; touch-action: none; font-family: 'Courier New', Courier, monospace; }
@@ -22,15 +328,16 @@
     <div id="gameover"><h1>¡TE COLGASTE!</h1><p>Obstáculos superados: <span id="final-score">0</span></p><button onclick="resetGame()">VOLVER A VOLAR</button></div>
     <div id="loading">Cargando 3D...</div>
     
-    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/GLTFLoader.js"></script>
-    <script>
+    \x3Cscript src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js">\x3C/script>
+    \x3Cscript src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/GLTFLoader.js">\x3C/script>
+    \x3Cscript>
         const Cfg = {
-            s: 0.25, r: 80, g: -0.008, j: 0.18, 
-            v: 0.08280908966458363, a: 8, f: 200 
+            s: ${GameConfig.escalaModelo}, r: ${GameConfig.rotacionYGrados}, g: ${GameConfig.gravedad}, j: ${GameConfig.fuerzaSalto}, 
+            v: ${GameConfig.velocidadEntorno}, a: ${GameConfig.aperturaObstaculo}, f: ${GameConfig.frecuenciaAparicion},
+            twOn: ${GameConfig.timewarpActivo}, twInt: ${GameConfig.timewarpIntervalo}, twInc: ${GameConfig.timewarpIncremento}
         };
 
-        const textureUrls = ['https://static.wixstatic.com/media/fe81a7_9fe1ec90bf814f5094b7b824edcc11d9~mv2.jpg'];
+        const textureUrls = ${txtString};
         const loaderTexture = new THREE.TextureLoader();
         const obstacleMaterials = [];
         if(textureUrls.length > 0) {
@@ -73,7 +380,7 @@
         const renderer = new THREE.WebGLRenderer({ antialias: true }); renderer.setSize(window.innerWidth, window.innerHeight); document.body.appendChild(renderer.domElement);
         scene.add(new THREE.AmbientLight(0xffffff, 0.7)); const dirLight = new THREE.DirectionalLight(0xffffff, 1); dirLight.position.set(5, 10, 7); scene.add(dirLight);
 
-        let velocityY = 0, isDead = false, score = 0, gameStarted = false, guagua, shakeFrames = 0, frames = 0;
+        let velocityY = 0, isDead = false, score = 0, gameStarted = false, guagua, shakeFrames = 0, frames = 0, currentSpeed = Cfg.v;
         const obstacles = []; const obstacleGeo = new THREE.BoxGeometry(2, 20, 2);
 
         new THREE.GLTFLoader().load('https://static.wixstatic.com/3d/fe81a7_78ffdcd863d043c99838e659ee39073c.glb', (gltf) => {
@@ -99,8 +406,9 @@
 
         window.resetGame = function() {
             if(guagua){ guagua.position.y = 0; guagua.rotation.z = 0; guagua.rotation.x = 0; }
-            velocityY = 0; isDead = false; score = 0; shakeFrames = 0; camera.position.set(0,0,15); document.getElementById('score').innerText = score; document.getElementById('gameover').style.display = 'none';
-            obstacles.forEach(obs => { scene.remove(obs.top); scene.remove(obs.bottom); }); obstacles.length = 0; frames = 0;
+            velocityY = 0; isDead = false; score = 0; shakeFrames = 0; frames = 0; currentSpeed = Cfg.v;
+            camera.position.set(0,0,15); document.getElementById('score').innerText = score; document.getElementById('gameover').style.display = 'none';
+            obstacles.forEach(obs => { scene.remove(obs.top); scene.remove(obs.bottom); }); obstacles.length = 0;
         }
 
         function animate() {
@@ -109,10 +417,12 @@
             if (!isDead) {
                 velocityY += Cfg.g; guagua.position.y += velocityY; guagua.rotation.z = velocityY * 2.5; 
                 if (guagua.position.y > 10 || guagua.position.y < -10) die();
-                frames++; if (frames % Cfg.f === 0) spawnObstacle();
+                frames++; 
+                if (Cfg.twOn && frames > 0 && frames % (Cfg.twInt * 60) === 0) currentSpeed += Cfg.twInc;
+                if (frames % Cfg.f === 0) spawnObstacle();
                 const gBox = new THREE.Box3().setFromObject(guagua).expandByScalar(-0.2); 
                 for (let i = obstacles.length - 1; i >= 0; i--) {
-                    const obs = obstacles[i]; obs.top.position.x -= Cfg.v; obs.bottom.position.x -= Cfg.v;
+                    const obs = obstacles[i]; obs.top.position.x -= currentSpeed; obs.bottom.position.x -= currentSpeed;
                     if (gBox.intersectsBox(new THREE.Box3().setFromObject(obs.top)) || gBox.intersectsBox(new THREE.Box3().setFromObject(obs.bottom))) die();
                     if (!obs.passed && obs.top.position.x < guagua.position.x) { score++; document.getElementById('score').innerText = score; obs.passed = true; playClap(); }
                     if (obs.top.position.x < -15) { scene.remove(obs.top); scene.remove(obs.bottom); obstacles.splice(i, 1); }
@@ -121,6 +431,13 @@
             renderer.render(scene, camera);
         }
         window.addEventListener('resize', () => { camera.aspect = window.innerWidth/window.innerHeight; camera.updateProjectionMatrix(); renderer.setSize(window.innerWidth, window.innerHeight); });
+    \x3C/script>
+</body>
+</html>`;
+            
+            document.getElementById('exportCode').value = cleanCode;
+            document.getElementById('exportModal').style.display = 'flex';
+        }
     </script>
 </body>
 </html>
