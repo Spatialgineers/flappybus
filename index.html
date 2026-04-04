@@ -6,19 +6,17 @@
     <title>Flappy Bus - SGX Master Sandbox</title>
     <style>
         body { margin: 0; overflow: hidden; background-color: #87CEEB; touch-action: none; font-family: 'Courier New', Courier, monospace; }
-        
         #ui { position: absolute; top: 20px; left: 20px; color: white; font-size: 24px; font-weight: bold; text-shadow: 2px 2px 0 #000; pointer-events: none; z-index: 10; }
         #title { color: #FDCC0D; font-size: 32px; letter-spacing: 2px; text-transform: uppercase; margin-bottom: 5px; }
-        
         #gameover { display: none; position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); background: rgba(0,0,0,0.85); border: 3px solid #FDCC0D; padding: 30px; text-align: center; color: white; z-index: 20; border-radius: 10px; box-shadow: 0 0 20px rgba(0,0,0,0.8); }
         #gameover h1 { margin: 0 0 10px 0; color: #ff3333; font-size: 40px; text-shadow: 2px 2px 0 #000; }
         #gameover p { font-size: 20px; margin: 15px 0; }
         #gameover button { margin-top: 15px; padding: 15px 30px; font-size: 22px; font-family: 'Courier New', Courier, monospace; font-weight: bold; background: #FDCC0D; color: black; border: none; cursor: pointer; transition: transform 0.1s; }
         #gameover button:active { transform: scale(0.95); }
-        
         #flash { position: absolute; top: 0; left: 0; width: 100vw; height: 100vh; background: red; opacity: 0; pointer-events: none; z-index: 15; transition: opacity 0.1s ease-out; }
         #loading { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); color: white; font-size: 30px; font-weight: bold; text-shadow: 2px 2px 0 #000; z-index: 10; }
         
+        /* Modal de Exportación Seguro */
         #exportModal { display: none; position: absolute; top: 0; left: 0; width: 100vw; height: 100vh; background: rgba(0,0,0,0.95); z-index: 9999; flex-direction: column; align-items: center; justify-content: center; }
         #exportModal h2 { color: #FDCC0D; margin-bottom: 10px; }
         #exportCode { width: 80%; height: 60%; background: #111; color: #0f0; border: 1px solid #333; padding: 15px; font-family: monospace; font-size: 12px; white-space: pre; overflow: auto; }
@@ -56,21 +54,24 @@
     <script src="https://cdnjs.cloudflare.com/ajax/libs/dat-gui/0.7.9/dat.gui.min.js"></script>
     
     <script>
-        // --- 1. DICCIONARIO DE VARIABLES MAESTRAS ---
+        // --- 1. DECLARACIÓN SEGURA DE VARIABLES (BLINDAJE DE HOISTING) ---
+        let velocityY = 0, isDead = false, score = 0, gameStarted = false, shakeFrames = 0, guagua, frames = 0;
+        const obstacles = [];
+        const obstacleGeo = new THREE.BoxGeometry(2, 20, 2); 
+
         const GameConfig = {
             escalaModelo: 0.3, rotacionYGrados: 90, gravedad: -0.008, fuerzaSalto: 0.18, 
             velocidadEntorno: 0.12, aperturaObstaculo: 8.0, frecuenciaAparicion: 140, 
             texturaURL: "", 
             
-            // NUEVO: SISTEMA TIMEWARP
+            // SISTEMA TIMEWARP
             timewarpActivo: true,
-            timewarpIntervalo: 10, // en segundos
-            timewarpIncremento: 0.02, // cuánto sube la velocidad
+            timewarpIntervalo: 10, 
+            timewarpIncremento: 0.02, 
             
             exportarJuego: function() { generarHTMLProduccion(); }
         };
 
-        // Variable operativa de velocidad dinámica
         let currentSpeed = GameConfig.velocidadEntorno;
 
         // --- 2. PIPELINE DE TEXTURAS DINÁMICAS ---
@@ -89,7 +90,6 @@
                     actualizarTubosExistentes();
                 }, undefined, function(err) {
                     console.error("Error cargando textura.", err);
-                    alert("Error cargando la textura. Asegúrate de que el URL sea directo y no esté bloqueado.");
                 });
             }
         }
@@ -101,13 +101,19 @@
             });
         }
 
-        // --- 3. MOTOR DE AUDIO NATIVO ---
-        const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        // --- 3. MOTOR DE AUDIO NATIVO (LAZY LOADING PARA EVITAR CRASH DEL NAVEGADOR) ---
+        let audioCtx;
         
-        function playConga() {
+        function initAudio() {
+            if (!audioCtx) {
+                audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+            }
             if (audioCtx.state === 'suspended') audioCtx.resume();
-            const osc = audioCtx.createOscillator();
-            const gain = audioCtx.createGain();
+        }
+
+        function playConga() {
+            initAudio();
+            const osc = audioCtx.createOscillator(), gain = audioCtx.createGain();
             osc.connect(gain); gain.connect(audioCtx.destination);
             const baseFreq = 120 + (Math.random() * 60); 
             const baseGain = 0.6 + (Math.random() * 0.4); 
@@ -119,10 +125,8 @@
         }
 
         function playClap() {
-            if (audioCtx.state === 'suspended') audioCtx.resume();
-            const bufferSize = audioCtx.sampleRate * 0.1; 
-            const buffer = audioCtx.createBuffer(1, bufferSize, audioCtx.sampleRate);
-            const data = buffer.getChannelData(0);
+            initAudio();
+            const bufferSize = audioCtx.sampleRate * 0.1, buffer = audioCtx.createBuffer(1, bufferSize, audioCtx.sampleRate), data = buffer.getChannelData(0);
             for (let i = 0; i < bufferSize; i++) data[i] = Math.random() * 2 - 1; 
             const noise = audioCtx.createBufferSource(); noise.buffer = buffer;
             const filter = audioCtx.createBiquadFilter(); filter.type = 'highpass'; filter.frequency.value = 1500;
@@ -131,10 +135,8 @@
         }
 
         function playCrash() {
-            if (audioCtx.state === 'suspended') audioCtx.resume();
-            const bufferSize = audioCtx.sampleRate * 0.25; 
-            const buffer = audioCtx.createBuffer(1, bufferSize, audioCtx.sampleRate);
-            const data = buffer.getChannelData(0);
+            initAudio();
+            const bufferSize = audioCtx.sampleRate * 0.25, buffer = audioCtx.createBuffer(1, bufferSize, audioCtx.sampleRate), data = buffer.getChannelData(0);
             for (let i = 0; i < bufferSize; i++) data[i] = Math.random() * 2 - 1; 
             const noise = audioCtx.createBufferSource(); noise.buffer = buffer;
             const filter = audioCtx.createBiquadFilter(); filter.type = 'lowpass'; filter.frequency.value = 800;
@@ -142,7 +144,7 @@
             noise.connect(filter); filter.connect(gain); gain.connect(audioCtx.destination); noise.start();
         }
 
-        // --- 4. INTERFAZ DE DESARROLLADOR ---
+        // --- 4. INTERFAZ DE DESARROLLADOR (DAT.GUI) ---
         const gui = new dat.GUI({ width: 300 });
         
         const folderEstetica = gui.addFolder('1. Estética (Texturas y Modelo)');
@@ -184,10 +186,6 @@
         const dirLight = new THREE.DirectionalLight(0xffffff, 1);
         dirLight.position.set(5, 10, 7);
         scene.add(dirLight);
-
-        let velocityY = 0, isDead = false, score = 0, gameStarted = false, shakeFrames = 0, guagua, frames = 0;
-        const obstacles = [];
-        const obstacleGeo = new THREE.BoxGeometry(2, 20, 2); 
 
         // --- 6. CARGA DE ASSET ---
         const loader = new THREE.GLTFLoader();
@@ -240,7 +238,7 @@
         window.resetGame = function() {
             if(guagua) { guagua.position.y = 0; guagua.rotation.z = 0; guagua.rotation.x = 0; }
             velocityY = 0; isDead = false; score = 0; shakeFrames = 0; frames = 0;
-            currentSpeed = GameConfig.velocidadEntorno; // RESETEA EL TIMEWARP
+            currentSpeed = GameConfig.velocidadEntorno; 
             camera.position.set(0, 0, 15);
             document.getElementById('score').innerText = score; document.getElementById('gameover').style.display = 'none';
             obstacles.forEach(obs => { scene.remove(obs.top); scene.remove(obs.bottom); });
@@ -260,8 +258,6 @@
                 if (guagua.position.y > 10 || guagua.position.y < -10) die();
 
                 frames++; 
-                
-                // MOTOR TIMEWARP
                 if (GameConfig.timewarpActivo && frames > 0 && frames % (GameConfig.timewarpIntervalo * 60) === 0) {
                     currentSpeed += GameConfig.timewarpIncremento;
                 }
@@ -347,9 +343,11 @@
             obstacleMaterials.push(new THREE.MeshLambertMaterial({ color: 0xffffff, transparent: true, opacity: 0.8 }));
         }
 
-        const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        let audioCtx;
+        function initAudio() { if(!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)(); if(audioCtx.state==='suspended') audioCtx.resume(); }
+
         function playConga() {
-            if(audioCtx.state==='suspended') audioCtx.resume();
+            initAudio();
             const osc = audioCtx.createOscillator(), gain = audioCtx.createGain(); osc.connect(gain); gain.connect(audioCtx.destination);
             const freq = 120 + (Math.random()*60); const vol = 0.6 + (Math.random()*0.4);
             osc.frequency.setValueAtTime(freq, audioCtx.currentTime); osc.frequency.exponentialRampToValueAtTime(30, audioCtx.currentTime + 0.15);
@@ -357,7 +355,7 @@
             osc.start(); osc.stop(audioCtx.currentTime + 0.15);
         }
         function playClap() {
-            if(audioCtx.state==='suspended') audioCtx.resume();
+            initAudio();
             const bSize = audioCtx.sampleRate * 0.1, buffer = audioCtx.createBuffer(1, bSize, audioCtx.sampleRate), data = buffer.getChannelData(0);
             for(let i=0; i<bSize; i++) data[i] = Math.random() * 2 - 1;
             const noise = audioCtx.createBufferSource(); noise.buffer = buffer;
@@ -366,7 +364,7 @@
             noise.connect(filter); filter.connect(gain); gain.connect(audioCtx.destination); noise.start();
         }
         function playCrash() {
-            if(audioCtx.state==='suspended') audioCtx.resume();
+            initAudio();
             const bSize = audioCtx.sampleRate * 0.25, buffer = audioCtx.createBuffer(1, bSize, audioCtx.sampleRate), data = buffer.getChannelData(0);
             for(let i=0; i<bSize; i++) data[i] = Math.random() * 2 - 1;
             const noise = audioCtx.createBufferSource(); noise.buffer = buffer;
